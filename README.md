@@ -1,0 +1,1 @@
+An analog-inspired DCTL for DaVinci Resolve Studio 19+ that can be used to simulate the effect a color filter has on contrast and values of B+W film, but applied to a color picture-- all while maintaining faithful hue and saturation
