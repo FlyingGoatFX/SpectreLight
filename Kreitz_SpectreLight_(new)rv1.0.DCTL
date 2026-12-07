@@ -1,14 +1,8 @@
-//Kreitz SpectReLight for DaVinci Resolve Studio
+//Michael Kreitzman SpectReLight Plugin-for DCTL, DaVinci Resolve Studio
 //This tool allows for exposure and color adjustments in stops as well as emulation of lighting and filter effects.
 //It allows for traditionally B+W techniques of color filters or orthochromatic film to be applied to a color image.
 //It also comes with the added flexibility to color-correct affected areas.
 
-//IN/OUT
-    //Program expects linear input by default
-    //Linearize_log2_ACEScc_Input allows for logarithmic picture to be interpreted correctly.  Expects (log2(lin)+9.72)/17.52 ACEScc denominator and exposure offset.
-    //There's also the option to output ACEScc-- program outputs linear by default.
-    //Enable log input and log output workflow for use with digitized negatives. (invert in linear and perform Cineon -> ACES transform first)
-    //log2_Contrast_Density value is subtracted from default ACEScc denominator.
 //PARAMETERS:
     //MAIN:
         //Global Exposure controls exposure in stops added or subtracted across entire frame, as an exponential change to ISO rating would.
