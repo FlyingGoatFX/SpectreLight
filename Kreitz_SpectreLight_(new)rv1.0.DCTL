@@ -1,0 +1,503 @@
+//Kreitz SpectReLight for DaVinci Resolve Studio
+//This tool allows for exposure and color adjustments in stops as well as emulation of lighting and filter effects.
+//It allows for traditionally B+W techniques of color filters or orthochromatic film to be applied to a color image.
+//It also comes with the added flexibility to color-correct affected areas.
+
+//IN/OUT
+    //Program expects linear input by default
+    //Linearize_log2_ACEScc_Input allows for logarithmic picture to be interpreted correctly.  Expects (log2(lin)+9.72)/17.52 ACEScc denominator and exposure offset.
+    //There's also the option to output ACEScc-- program outputs linear by default.
+    //Enable log input and log output workflow for use with digitized negatives. (invert in linear and perform Cineon -> ACES transform first)
+    //log2_Contrast_Density value is subtracted from default ACEScc denominator.
+//PARAMETERS:
+    //MAIN:
+        //Global Exposure controls exposure in stops added or subtracted across entire frame, as an exponential change to ISO rating would.
+        //The parameters for exposure of x,y,z primaries can be thought of as the effect on exposure (in stops) that a virtual color filter imparts on the three (x,y,z) color components that comprise the picture.
+        //Shifting Primaries by θ degrees rotates their targeted hues in unison.  R,G,B by default (0.00 deg.)
+        //As an example, primaries can be hue-rotated 60 degrees to represent the image in Magenta, Yellow, and Cyan components.
+        //Continuing on to filtering, the now Cyan "Z Primary" can then be pulled down -1 stop to darken cyan component by that much.
+    //SATURATION:
+        //PreSaturation_Bandwidth is an exponent that controls how pronounced, narrow the bandwidth targeted by primaries are by subtractively saturating the image before filtration is applied.
+        //Vector magnitude is a multiplier applied to x, y vectors relative to θ z rotation and is an alternative method to saturation but slightly more prone to clipping.
+        //In Color_Filter_Output mode, these present as actual saturation adjustments in output since it comes before compositing step.
+    //DIFFERENCE GRADING:
+        //Color temperature, tint, and exposure of areas positively affected by filter relative to original weighed by tuning parameter
+        //Tuning determines what levels should match by adjusting exposure of original when compared to filter result
+        //Stronger filtration and presaturation requires a greater adjustment to tuning
+        //threshold is the lowest value allowed to be affected by difference grading.
+        //Enable Output_difference_matte when tuning to see which areas are affected and by how much.
+    //OUTPUT TEMP/TINT:
+        //Applies color correction to globally to entire output
+
+//OUTPUT MODES: 
+    //Composite (default):
+        //Effect on just exposure (brightness) is calculated and applied to values of original input color picture as an apparent shift in lighting and contrast.
+        //Similar to how panchromatic film responds to different wavelengths passing through or being blocked by a color filter, but with a color picture.
+        //Difference grading, if applicable and enabled, is applied to areas affected by filter based on tuning and threshold.
+    //Color_Filter_Output:
+        //Color Filter Output mode bypasses the compositing step and spits out the raw filter
+    //Monochromatic_Output:
+        //Monochromatic Output mode responds to filtration the way B+W panchromatic film does--
+        //it outputs a grayscale image whose exposure of different input wavelengths is affected by the color filter. 
+    //Difference_Matte:
+        //Outputs map of areas positively affected by filtration and tuning.  These areas are affected by difference grading.
+
+DEFINE_UI_PARAMS(pGlob, Global_Exp.-/+Stops, DCTLUI_SLIDER_FLOAT, 0.000f, -6.000f, 6.000f, 0.001f);
+    DEFINE_UI_PARAMS(pDummy1, ==================, DCTLUI_SLIDER_FLOAT, 0f, 0f, 0f, 0.1f);
+DEFINE_UI_PARAMS(pSat, PreSaturation_Bndwidth, DCTLUI_SLIDER_FLOAT, 1.000f, -20.000f, 60.000f, 0.0001f);
+DEFINE_UI_PARAMS(pVsat, Hue_Vector_Magnitude, DCTLUI_SLIDER_FLOAT, 1.000f, -20.000f, 60.000f, 0.0001f);
+    
+    DEFINE_UI_PARAMS(pDummy2, ==================, DCTLUI_SLIDER_FLOAT, 0f, 0f, 0f, 0.1f);
+DEFINE_UI_PARAMS(pTheta, Shift_Primaries_Hue_θ⁰, DCTLUI_SLIDER_FLOAT, 0.00f, -60.00f, 60.00f, 0.01f);
+DEFINE_UI_PARAMS(pLong, X_Prmry_Exp.-/+Stops, DCTLUI_SLIDER_FLOAT, 0.000f, -6.000f, 6.000f, 0.001f);
+DEFINE_UI_PARAMS(pMid, Y_Prmry_Exp.-/+Stops, DCTLUI_SLIDER_FLOAT, 0.000f, -6.000f, 6.000f, 0.001f);
+DEFINE_UI_PARAMS(pShort, Z_Prmry_Exp.-/+Stops, DCTLUI_SLIDER_FLOAT, 0.000f, -6.000f, 6.000f, 0.001f);
+
+    DEFINE_UI_PARAMS(pDummy3, ==================, DCTLUI_SLIDER_FLOAT, 0f, 0f, 0f, 0.1f);
+DEFINE_UI_PARAMS(pDiffTune, Difference_Tuning, DCTLUI_SLIDER_FLOAT, -0.120, -1.500f, 1.500f, 0.001f);//default was originally -0.2 for heavier filtration.  This seems better.
+DEFINE_UI_PARAMS(pDiffThreshold, Difference_Floor, DCTLUI_SLIDER_FLOAT, 0.400, 0.000f, 6.000f, 0.001f);
+DEFINE_UI_PARAMS(pDiffSat, Difference_Saturation, DCTLUI_SLIDER_FLOAT, 1.000f, -20.000f, 60.000f, 0.0001f);
+DEFINE_UI_PARAMS(pDiffTemp, Difference_Color_Temp, DCTLUI_SLIDER_FLOAT, 0.000, -2.000f, 2.000f, 0.001f);
+DEFINE_UI_PARAMS(pDiffTint, Difference_Color_Tint, DCTLUI_SLIDER_FLOAT, 0.000, -2.000f, 2.000f, 0.001f);
+DEFINE_UI_PARAMS(pDiffExp, Difference_Exp.-/+Stops, DCTLUI_SLIDER_FLOAT, 0.000, -2.000f, 2.000f, 0.001f);
+
+    DEFINE_UI_PARAMS(pDummy4, ==================, DCTLUI_SLIDER_FLOAT, 0f, 0f, 0f, 0.1f);
+DEFINE_UI_PARAMS(pTemp, Output_Color_Temp_B/O, DCTLUI_SLIDER_FLOAT, 0.000, -2.000f, 2.000f, 0.001f);
+DEFINE_UI_PARAMS(pTint, Output_Color_Tint_G/M, DCTLUI_SLIDER_FLOAT, 0.000, -2.000f, 2.000f, 0.001f);
+
+    DEFINE_UI_PARAMS(pDummy6, ==================, DCTLUI_SLIDER_FLOAT, 0f, 0f, 0f, 0.1f);
+DEFINE_UI_PARAMS(pFlashR, 🔦Flash_RED, DCTLUI_SLIDER_FLOAT, 0.00, 0.000f, 2.000f, 0.001f);
+DEFINE_UI_PARAMS(pFlashG, 🔦Flash_GREEN, DCTLUI_SLIDER_FLOAT, 0.00, 0.000f, 2.000f, 0.001f);
+DEFINE_UI_PARAMS(pFlashB, 🔦Flash_BLUE, DCTLUI_SLIDER_FLOAT, 0.00, 0.000f, 2.000f, 0.001f);
+DEFINE_UI_PARAMS(pGlobFlash, 🔦Flash_Global, DCTLUI_SLIDER_FLOAT, 0.00, -1.000f, 1.000f, 0.001f);//in actualituy, order of ops, this should be placed after temp/tint, but before lift
+DEFINE_UI_PARAMS(pFlashPt, 🔦Flash_Pivot, DCTLUI_SLIDER_FLOAT, 10.00, 0.001f, 12.000f, 0.001f);//don't allow pivot to reach zero
+DEFINE_UI_PARAMS(pFlashOrder,🎥Preflash/Postflash🎞️, DCTLUI_SLIDER_FLOAT, 0.00, 0.00f, 1.00f, 0.01f);//0 = full preflash
+    
+    DEFINE_UI_PARAMS(pDummy8, ==================, DCTLUI_SLIDER_FLOAT, 0f, 0f, 0f, 0.1f);
+DEFINE_UI_PARAMS(pShadR, Shadow_Tint_RED, DCTLUI_SLIDER_FLOAT, 0.000, 0.000f, 4.000f, 0.001f);
+DEFINE_UI_PARAMS(pShadG, Shadow_Tint_GREEN, DCTLUI_SLIDER_FLOAT, 0.000, 0.000f, 4.000f, 0.001f);
+DEFINE_UI_PARAMS(pShadB, Shadow_Tint_BLUE, DCTLUI_SLIDER_FLOAT, 0.000, 0.000f, 4.000f, 0.001f);
+DEFINE_UI_PARAMS(pShadGlob, Shadow_Tint_Global, DCTLUI_SLIDER_FLOAT, 0.000, -3.000f, 3.000f, 0.001f);
+DEFINE_UI_PARAMS(pShadThresh, Shadow_Tint_Pivot, DCTLUI_SLIDER_FLOAT, 0.000, -10.000f, 10.000f, 0.001f);
+
+    DEFINE_UI_PARAMS(pDummy7, ==================, DCTLUI_SLIDER_FLOAT, 0f, 0f, 0f, 0.1f);
+DEFINE_UI_PARAMS(pRO_post, Output_b↤R↦g_blend, DCTLUI_SLIDER_FLOAT, 0.000f, -1.000f, 1.000f, 0.001f);
+DEFINE_UI_PARAMS(pGO_post, Output_r↤G↦b_blend, DCTLUI_SLIDER_FLOAT, 0.000f, -1.000f, 1.000f, 0.001f);
+DEFINE_UI_PARAMS(pBO_post, Output_g↤B↦r_blend, DCTLUI_SLIDER_FLOAT, 0.000f, -1.000f, 1.000f, 0.001f);
+
+DEFINE_UI_PARAMS(plogcon, Log_Base, DCTLUI_SLIDER_FLOAT, 0.000f, -10.000f, 16.520f, 0.001f);
+
+//Enable/Disable Options:
+    DEFINE_UI_PARAMS(pDummy11, =================FILTER:, DCTLUI_CHECK_BOX, 0);
+DEFINE_UI_PARAMS(pSat_checkbox, Enable_PreSaturation, DCTLUI_CHECK_BOX, 1);
+DEFINE_UI_PARAMS(pHue_checkbox, Enable_Prmries_Hue_Shift, DCTLUI_CHECK_BOX, 1);
+
+DEFINE_UI_PARAMS(pbypfilt, Enable_Spectral_Filtration, DCTLUI_CHECK_BOX, 1);
+DEFINE_UI_PARAMS(pDiffComp_checkbox, ﹂>Enable_Difference_Grade, DCTLUI_CHECK_BOX, 1);
+
+    DEFINE_UI_PARAMS(pDummy10, ==============POSTCOLOR:, DCTLUI_CHECK_BOX, 0);
+DEFINE_UI_PARAMS(pWB_checkbox, Enable_Temp_Tint, DCTLUI_CHECK_BOX, 1);
+DEFINE_UI_PARAMS(pShad_checkbox, Enable_Shadow_Tint, DCTLUI_CHECK_BOX, 1);
+DEFINE_UI_PARAMS(pShadClamp_check, ﹂>Disable_Splittone_ShadTint, DCTLUI_CHECK_BOX, 1);
+DEFINE_UI_PARAMS(pFlash_check, Enable_Flash, DCTLUI_CHECK_BOX, 1);
+DEFINE_UI_PARAMS(pFlashClamp_check, ﹂>Disable_Splittone_FLASH, DCTLUI_CHECK_BOX, 1);
+
+    DEFINE_UI_PARAMS(pDummy5, =================IN/OUT:, DCTLUI_CHECK_BOX, 0);
+//Output Modes:
+DEFINE_UI_PARAMS(pMono_checkbox, Monochrome_Filter_Output, DCTLUI_CHECK_BOX, 0);
+DEFINE_UI_PARAMS(pFilter_checkbox, Color_Filter_Output, DCTLUI_CHECK_BOX, 0);
+DEFINE_UI_PARAMS(pDecHue_checkbox, ﹂>Skip_Decode_θ_Filter_Out, DCTLUI_CHECK_BOX, 0);
+DEFINE_UI_PARAMS(pDiffOut_checkbox, Difference_Filter_Output, DCTLUI_CHECK_BOX, 0);
+DEFINE_UI_PARAMS(plogout, Output_ACEScc_log, DCTLUI_CHECK_BOX, 0);
+DEFINE_UI_PARAMS(plogin, Linearize_ACEScc_Input, DCTLUI_CHECK_BOX, 0);
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B)
+{
+//protect for division:
+p_R = p_R + 0.000001;
+p_G = p_G + 0.000001;
+p_B = p_B + 0.000001;
+
+//convert if log to lin:
+if (plogin > 0)
+{p_R = _powf(2, p_R*17.52-9.72);
+p_G = _powf(2, p_G*17.52-9.72);
+p_B = _powf(2, p_B*17.52-9.72);
+}
+else {
+p_R =  p_R;
+p_G =  p_G;
+p_B =  p_B;}
+
+//define new global gain factor:
+float newGlob_gain = _powf(2, pGlob);
+
+//Define luma and chroma channels. Divide og RGB by og R+G+B grayscale to get chroma.
+//This will be needed for saturation and compositing stages.  
+float3 ogRGB_out = make_float3(p_R, p_G, p_B);
+float ogLUM = (ogRGB_out.x + ogRGB_out.y + ogRGB_out.z)/3;
+float3 ogLUM_out = make_float3(ogLUM, ogLUM, ogLUM);
+float3 ogchroma_out = make_float3(ogRGB_out.x/ogLUM_out.x, ogRGB_out.y/ogLUM_out.y, ogRGB_out.z/ogLUM_out.z);
+
+//define saturation and 's' variables to put saturated version of picture
+
+float p_Rs = ((_powf(ogchroma_out.x, (pSat-1.00)/20.00+1.00))*ogLUM_out.x) /  _powf(2, (pSat-1)/40);
+float p_Gs = ((_powf(ogchroma_out.y, (pSat-1.00)/20.00+1.00))*ogLUM_out.y) /  _powf(2, (pSat-1)/40);
+float p_Bs = ((_powf(ogchroma_out.z, (pSat-1.00)/20.00+1.00))*ogLUM_out.z) /  _powf(2, (pSat-1)/40);
+
+//presat checkbox.  Precision issues cause artifacts with subsequent CST nodes.  
+//For now, tolerance is built in to ensure returns false within threshold of 1.
+if(pSat_checkbox == 1)
+{
+    if(pSat > 1.001 || pSat < 0.990)
+    {p_Rs = p_Rs;
+    p_Gs = p_Gs;
+    p_Bs = p_Bs;}
+    else
+    {p_Rs = p_R;
+    p_Gs = p_G;
+    p_Bs = p_B;}
+}
+else
+{p_Rs = p_R;
+p_Gs = p_G;
+p_Bs = p_B;}
+
+//HUE ANGLE:
+//Definitions:
+float prerot_z = -45*3.14159265358979323846/180;
+float prerot_y = -(90*3.14159265358979323846/180-(_atan2f(2.0/_sqrtf(8.0), 1)));//calculate global y rotation to align axis 1,1,1.
+float postrot_y = prerot_y*-1;
+float postrot_z = prerot_z*-1;
+
+if (pHue_checkbox > 0 && pTheta != 0.00){
+pTheta = pTheta*3.14159265358979323846/180; //convert deg input to rad value
+}
+else {pTheta = 0;}
+
+//Define vector saturation scalar:
+if(pSat_checkbox > 0){
+pVsat = ((pVsat-1)/20)+1;
+}
+else {pVsat = 1;}
+
+float3 RGB_M = make_float3(_log2f(p_Rs)/17.52,
+                            _log2f(p_Gs)/17.52,
+                            _log2f(p_Bs)/17.52); //pack saturated channels into float3 signal and convert to log2
+
+//Prerot Matrix Rows.  This will rotate radian equiv to -45deg on z, then -(90*pi/180 - tan^-1(2/sqrt(8))) on y.  Aligns 1,1,1 with z
+float3 HuePre_z1 = make_float3(_cosf(prerot_z), -_sinf(prerot_z), 0);
+float3 HuePre_z2 = make_float3(_sinf(prerot_z), _cosf(prerot_z), 0);
+float3 HuePre_z3 = make_float3(0,               0,               1);
+RGB_M = make_float3(RGB_M.x*HuePre_z1.x + RGB_M.y*HuePre_z1.y + RGB_M.z*HuePre_z1.z, 
+               RGB_M.x*HuePre_z2.x + RGB_M.y*HuePre_z2.y + RGB_M.z*HuePre_z2.z,
+               RGB_M.x*HuePre_z3.x + RGB_M.y*HuePre_z3.y + RGB_M.z*HuePre_z3.z);
+
+float3 HuePre_y1 = make_float3(_cosf(prerot_y), 0, _sinf(prerot_y));
+float3 HuePre_y2 = make_float3(0,               1,               0);
+float3 HuePre_y3 = make_float3(-_sinf(prerot_y), 0, _cosf(prerot_y));
+RGB_M = make_float3(RGB_M.x*HuePre_y1.x + RGB_M.y*HuePre_y1.y + RGB_M.z*HuePre_y1.z, 
+               RGB_M.x*HuePre_y2.x + RGB_M.y*HuePre_y2.y + RGB_M.z*HuePre_y2.z,
+               RGB_M.x*HuePre_y3.x + RGB_M.y*HuePre_y3.y + RGB_M.z*HuePre_y3.z);
+ 
+//Main Matrix rows rotating around new z axis and scaling magnitude of x,y for saturation:
+float3 HueMain_z1 = make_float3(_cosf(pTheta), -_sinf(pTheta), 0);
+float3 HueMain_z2 = make_float3(_sinf(pTheta), _cosf(pTheta), 0);
+float3 HueMain_z3 = make_float3(0,             0,             1);
+RGB_M = make_float3((RGB_M.x*HueMain_z1.x + RGB_M.y*HueMain_z1.y + RGB_M.z*HueMain_z1.z)*pVsat, 
+               (RGB_M.x*HueMain_z2.x + RGB_M.y*HueMain_z2.y + RGB_M.z*HueMain_z2.z)*pVsat,
+               (RGB_M.x*HueMain_z3.x + RGB_M.y*HueMain_z3.y + RGB_M.z*HueMain_z3.z));
+
+//Postrot Matrix Rows, inverts prerot.
+float3 HuePost_y1 = make_float3(_cosf(postrot_y), 0, _sinf(postrot_y));
+float3 HuePost_y2 = make_float3(0,               1,               0);
+float3 HuePost_y3 = make_float3(-_sinf(postrot_y), 0, _cosf(postrot_y));
+RGB_M = make_float3(RGB_M.x*HuePost_y1.x + RGB_M.y*HuePost_y1.y + RGB_M.z*HuePost_y1.z, 
+               RGB_M.x*HuePost_y2.x + RGB_M.y*HuePost_y2.y + RGB_M.z*HuePost_y2.z,
+               RGB_M.x*HuePost_y3.x + RGB_M.y*HuePost_y3.y + RGB_M.z*HuePost_y3.z);
+
+float3 HuePost_z1 = make_float3(_cosf(postrot_z), -_sinf(postrot_z), 0);
+float3 HuePost_z2 = make_float3(_sinf(postrot_z), _cosf(postrot_z), 0);
+float3 HuePost_z3 = make_float3(0,               0,               1);
+RGB_M = make_float3(RGB_M.x*HuePost_z1.x + RGB_M.y*HuePost_z1.y + RGB_M.z*HuePost_z1.z, 
+               RGB_M.x*HuePost_z2.x + RGB_M.y*HuePost_z2.y + RGB_M.z*HuePost_z2.z,
+               RGB_M.x*HuePost_z3.x + RGB_M.y*HuePost_z3.y + RGB_M.z*HuePost_z3.z);
+
+RGB_M = make_float3(_powf(2, RGB_M.x*17.52) / _powf(2, (pVsat-1)/2),
+                    _powf(2, RGB_M.y*17.52) / _powf(2, (pVsat-1)/2),
+                    _powf(2, RGB_M.z*17.52) / _powf(2, (pVsat-1)/2));//decode back to linear, adjust exp for sat
+//checkbox condition for Matrix usage
+if (pTheta != 0.00 || pVsat != 1)
+{p_Rs = RGB_M.x;
+p_Gs = RGB_M.y;
+p_Bs = RGB_M.z;}
+else
+{p_Rs = p_Rs;
+p_Gs = p_Gs;
+p_Bs = p_Bs;}
+
+//define new gain factors for each channel from stops and find mean:
+float newR_gain = _powf(2, pLong);
+float newG_gain = _powf(2, pMid);
+float newB_gain = _powf(2, pShort);
+if (pbypfilt < 1)
+{newR_gain = 1;
+newG_gain = 1;
+newB_gain = 1;}
+float meanGain = (newR_gain + newG_gain + newB_gain)/3;
+
+//multiply each channel by its 'new gain' factor, then divide each channel by mean to normalize overall exposure:
+float3 newRGB = make_float3(p_Rs*newR_gain*newGlob_gain/meanGain, p_Gs*newG_gain*newGlob_gain/meanGain, p_Bs*newB_gain*newGlob_gain/meanGain);
+float gray = (newRGB.x + newRGB.y + newRGB.z)/3;
+float3 gray_out = make_float3(gray, gray, gray);
+
+//composite chroma with gray, meaning we multiply (ogRGB/ogLUM) by R+G+B grayscale color filter result.
+float3 composite_out = make_float3 (ogchroma_out.x*gray, ogchroma_out.y*gray, ogchroma_out.z*gray);
+
+//////////////////////////////////////////////////////////////////////////////////////
+//DIFFERENCE TINTING:
+float pDiffTunen = _powf(2, pDiffTune+0.0001);//addition to exponent avoids artifacting and noise between almost-overlapping signals.
+//Diff temperature color balance:
+float Difftemp_R = _powf(2, pDiffTemp*2);
+float Difftemp_G = _powf(2, pDiffTemp);
+
+//Diff tint color balance:
+float Difftint_R = _powf(2, pDiffTint);
+float Difftint_B = _powf(2, pDiffTint);
+
+float DiffmeanWB = (Difftemp_R*Difftint_R + Difftemp_G + Difftint_B)/3;
+
+//Tune exposure of original relative to exposure of filter composite result.  Also factor in global exposure:
+float3 Difftuned_RGB = make_float3(ogRGB_out.x*pDiffTunen*newGlob_gain,
+                                   ogRGB_out.y*pDiffTunen*newGlob_gain,
+                                   ogRGB_out.z*pDiffTunen*newGlob_gain);
+
+float3 Difftuned_filt = make_float3(composite_out.x, 
+                                    composite_out.y,
+                                    composite_out.z);//filter composite output as new variable for clarity and in case any changes need to be made
+
+float3 difference_result = make_float3((Difftuned_filt.x - Difftuned_RGB.x),
+                                       (Difftuned_filt.y - Difftuned_RGB.y),
+                                       (Difftuned_filt.z - Difftuned_RGB.z));//Subtract original from filter composite result
+
+float diff_gray = (difference_result.x + difference_result.y + difference_result.z)/3; //get mean grayscale of difference
+float3 diff_gray_out = make_float3(diff_gray, diff_gray, diff_gray); //Turn diff_gray into a float3 signal for later float3 operations and output
+
+float3 diff_chroma = make_float3((difference_result.x/diff_gray),
+                                 (difference_result.y/diff_gray),
+                                 (difference_result.z/diff_gray));
+float3 diff_sat = make_float3((_powf(diff_chroma.x, (pDiffSat-1)/20+1)) * diff_gray,
+                              (_powf(diff_chroma.y, (pDiffSat-1)/20+1)) * diff_gray,
+                              (_powf(diff_chroma.z, (pDiffSat-1)/20+1)) * diff_gray);//saturation exponent to chroma before re-multiplying with gray.
+
+float3 diff_WB_raw = make_float3(diff_sat.x * (Difftemp_R*Difftint_R/DiffmeanWB)*_powf(2, pDiffExp),
+                                 diff_sat.y * (Difftemp_G/DiffmeanWB)*_powf(2, pDiffExp),
+                                 diff_sat.z * (Difftint_B/DiffmeanWB)*_powf(2, pDiffExp));//contains un-thresholded WB, exposure, and saturation grading of difference                                 
+float3 diff_WB = make_float3(0,0,0);
+if ((diff_gray) < pDiffThreshold/100)
+{diff_WB = difference_result;}
+else {diff_WB = diff_WB_raw;}//Threshold so anything below threshold in grayscale DOESN'T get color graded version of difference.  Also clamps out negative artifacts.
+
+float3 diff_composite_out = make_float3(diff_WB.x + Difftuned_RGB.x,
+                                        diff_WB.y + Difftuned_RGB.y,
+                                        diff_WB.z + Difftuned_RGB.z);//Adds edited difference back to original, tuned input.  Later, this will be assigned to intm under checkbox condition
+
+float diff_composite_out_gray = (diff_composite_out.x + diff_composite_out.y + diff_composite_out.z)/3;
+
+if (pMono_checkbox > 0 && pDiffComp_checkbox > 0 && pDiffOut_checkbox < 1 && pDiffExp != 0){
+    diff_composite_out.x = diff_composite_out_gray;
+    diff_composite_out.y = diff_composite_out_gray;
+    diff_composite_out.z = diff_composite_out_gray;}//If exposure adjusted in difference grading, convert difference composite to grayscale for mono out.
+
+if (pDiffSat == 1 && pDiffTemp == 0 && pDiffTint == 0 && pDiffExp == 0) {diff_composite_out = composite_out;}//Regular composite out if no difference grading detected.
+//////////////////////////////////////////////////////////////////////////////////
+//DECODE ROTATIONS FOR FILTER OUT:
+float3 RGB_MD = make_float3(_log2f(newRGB.x)/17.52,
+                            _log2f(newRGB.y)/17.52,
+                            _log2f(newRGB.z)/17.52); //pack channels into float3 signal and convert to log2
+
+//Prerot Decode.  This will rotate radian equiv to -45deg on z, then -(90*pi/180 - tan^-1(2/sqrt(8))) on y.  Aligns 1,1,1 with z
+//Note: Pre and post-rotation matrices defined in earlier hue rotations.
+RGB_MD = make_float3(RGB_MD.x*HuePre_z1.x + RGB_MD.y*HuePre_z1.y + RGB_MD.z*HuePre_z1.z, 
+                     RGB_MD.x*HuePre_z2.x + RGB_MD.y*HuePre_z2.y + RGB_MD.z*HuePre_z2.z,
+                     RGB_MD.x*HuePre_z3.x + RGB_MD.y*HuePre_z3.y + RGB_MD.z*HuePre_z3.z);
+
+RGB_MD = make_float3(RGB_MD.x*HuePre_y1.x + RGB_MD.y*HuePre_y1.y + RGB_MD.z*HuePre_y1.z, 
+                     RGB_MD.x*HuePre_y2.x + RGB_MD.y*HuePre_y2.y + RGB_MD.z*HuePre_y2.z,
+                     RGB_MD.x*HuePre_y3.x + RGB_MD.y*HuePre_y3.y + RGB_MD.z*HuePre_y3.z);
+ 
+//Decode Matrix rows rotating around new z axis by -Theta:
+float3 HueDec_z1 = make_float3(_cosf(-pTheta), -_sinf(-pTheta), 0);
+float3 HueDec_z2 = make_float3(_sinf(-pTheta), _cosf(-pTheta), 0);
+float3 HueDec_z3 = make_float3(0,             0,             1);
+RGB_MD = make_float3(RGB_MD.x*HueDec_z1.x + RGB_MD.y*HueDec_z1.y + RGB_MD.z*HueDec_z1.z, 
+                    RGB_MD.x*HueDec_z2.x + RGB_MD.y*HueDec_z2.y + RGB_MD.z*HueDec_z2.z,
+                    RGB_MD.x*HueDec_z3.x + RGB_MD.y*HueDec_z3.y + RGB_MD.z*HueDec_z3.z);
+
+//Postrot Decode, inverts prerot.
+RGB_MD = make_float3(RGB_MD.x*HuePost_y1.x + RGB_MD.y*HuePost_y1.y + RGB_MD.z*HuePost_y1.z, 
+                     RGB_MD.x*HuePost_y2.x + RGB_MD.y*HuePost_y2.y + RGB_MD.z*HuePost_y2.z,
+                     RGB_MD.x*HuePost_y3.x + RGB_MD.y*HuePost_y3.y + RGB_MD.z*HuePost_y3.z);
+
+RGB_MD = make_float3(RGB_MD.x*HuePost_z1.x + RGB_MD.y*HuePost_z1.y + RGB_MD.z*HuePost_z1.z, 
+                     RGB_MD.x*HuePost_z2.x + RGB_MD.y*HuePost_z2.y + RGB_MD.z*HuePost_z2.z,
+                     RGB_MD.x*HuePost_z3.x + RGB_MD.y*HuePost_z3.y + RGB_MD.z*HuePost_z3.z);
+
+RGB_MD = make_float3(_powf(2, RGB_MD.x*17.52),
+                     _powf(2, RGB_MD.y*17.52),
+                     _powf(2, RGB_MD.z*17.52));//decode back to linear
+//////////////////////////////////////////////////////////////////////////////////
+
+//temperature color balance:
+float temp_gainR = _powf(2, pTemp*2);
+float temp_gainG = _powf(2, pTemp);
+
+//tint color balance:
+float tint_gainR = _powf(2, pTint);
+float tint_gainB = _powf(2, pTint);
+
+float meanWB = (temp_gainR*tint_gainR + temp_gainG + tint_gainB)/3;
+
+//establish intermediate and final out float3 variables:
+float3 intm_out = make_float3(1,0,0);
+float3 final_out = make_float3(1,0,0);
+
+//Output mode to return
+if (pDiffOut_checkbox > 0 && pMono_checkbox < 1 && pFilter_checkbox < 1)
+{
+    intm_out = difference_result;
+}
+else if (pFilter_checkbox > 0)
+{ 
+    if (pDiffOut_checkbox > 0){intm_out = diff_WB;}
+    else if (pDecHue_checkbox < 1){intm_out = RGB_MD;}
+    else {intm_out = newRGB;}
+}
+else if (pMono_checkbox > 0)
+    {
+        if (pDiffOut_checkbox > 0){intm_out = diff_gray_out;}
+        else if(pDiffComp_checkbox > 0 && pDiffExp != 0){intm_out = diff_composite_out;}
+        else {intm_out = gray_out;}
+    }
+else if (pDiffComp_checkbox > 0 && pDiffOut_checkbox < 1 && pbypfilt > 0)
+{intm_out = diff_composite_out;}
+else
+{intm_out = composite_out;}
+///////////////////////////////////////////////////////////////////WB:
+//make output with WB applied:
+float3 colorWB_gain = make_float3 (intm_out.x*temp_gainR*tint_gainR/meanWB,  intm_out.y*temp_gainG/meanWB,  intm_out.z*tint_gainB/meanWB);
+
+///////////////////////////////////////////////////////////////FLASH:
+pFlashOrder = 1-pFlashOrder;//oops, invert to correct argument.
+
+//linear interpolation between flash with decoded global gain and bare flash (preflash vs postflash).  Scaled by FlashOrder:
+float3 colorWB_gainf = make_float3 (colorWB_gain.x / ( (newGlob_gain*pFlashOrder) + (1*(1-pFlashOrder)) ), 
+                                    colorWB_gain.y / ( (newGlob_gain*pFlashOrder) + (1*(1-pFlashOrder)) ),
+                                    colorWB_gain.z / ( (newGlob_gain*pFlashOrder) + (1*(1-pFlashOrder)) ));
+float pFlashRn = pFlashR/10;
+float pFlashGn = pFlashG/10;
+float pFlashBn = pFlashB/10;
+float pGlobFlashn = pGlobFlash/10;
+float pFlashPtn = _powf(pFlashPt/10, 2.47393);
+float3 colorWB_flash = make_float3((colorWB_gainf.x+pFlashRn+pGlobFlashn) * pFlashPtn/(pFlashPtn+pFlashRn +pGlobFlashn),
+                                   (colorWB_gainf.y+pFlashGn+pGlobFlashn) * pFlashPtn/(pFlashPtn+pFlashGn +pGlobFlashn),
+                                   (colorWB_gainf.z+pFlashBn+pGlobFlashn) * pFlashPtn/(pFlashPtn+pFlashBn +pGlobFlashn));
+if (colorWB_flash.x > pFlashPtn  &&  pFlashClamp_check!=0 )
+{colorWB_flash.x = colorWB_gainf.x;}
+if (colorWB_flash.y > pFlashPtn  &&  pFlashClamp_check!=0 )
+{colorWB_flash.y = colorWB_gainf.y;}
+if (colorWB_flash.z > pFlashPtn  &&  pFlashClamp_check!=0 )
+{colorWB_flash.z = colorWB_gainf.z;}
+//clamp out splittoning above pivot if box checked
+
+colorWB_flash = make_float3 (colorWB_flash.x * ( (newGlob_gain*pFlashOrder)+(1*(1-pFlashOrder)) ), 
+                             colorWB_flash.y * ( (newGlob_gain*pFlashOrder)+(1*(1-pFlashOrder)) ),
+                             colorWB_flash.z * ( (newGlob_gain*pFlashOrder)+(1*(1-pFlashOrder)) ));//redefine with reencoded global exposure
+colorWB_flash = make_float3 (_fmaxf(colorWB_flash.x, 0.000f), _fmaxf(colorWB_flash.y, 0.000f), _fmaxf(colorWB_flash.z, 0.000f));//clamp blacks
+if (pFlash_check<1 || pDiffOut_checkbox>0 || pFlashR == 0 && pFlashG == 0 && pFlashB == 0 && pGlobFlash ==0)
+{colorWB_flash = colorWB_gain;}
+
+///////////////////////////////////////////////////////////////////LIFT:
+float pShadRn = 1-(pShadR/10);//_powf(2, -pShadR/10)
+float pShadGn = 1-(pShadG/10);//_powf(2, -pShadG/10)
+float pShadBn = 1-(pShadB/10);//_powf(2, -pShadB/10)
+float pShadGlobn = 1-(pShadGlob/10);//_powf(2, -pShadGlob/10)
+float pShadThreshn = 0.5+(pShadThresh/2/10);//_powf(2, pShadThresh/10)-1 
+float meanShad = (pShadRn + pShadGn + pShadBn)/3;
+
+float3 colorWB_shadprep = make_float3(_powf(pShadThreshn, 1/(pShadRn*pShadGlobn/meanShad) ) / pShadThreshn, 
+                                      _powf(pShadThreshn, 1/(pShadGn*pShadGlobn/meanShad) ) / pShadThreshn, 
+                                      _powf(pShadThreshn, 1/(pShadBn*pShadGlobn/meanShad) ) / pShadThreshn);//prepare with pivot about threshold, for shadowtint gamma in next float3--split for easier code readability 
+colorWB_shadprep = make_float3(colorWB_flash.x * colorWB_shadprep.x,
+                               colorWB_flash.y * colorWB_shadprep.y,
+                               colorWB_flash.z * colorWB_shadprep.z);//redefining, parentheses are hard
+
+float3 colorWB_shadout = make_float3(_powf( colorWB_shadprep.x, (pShadRn*pShadGlobn/meanShad) ),
+                                     _powf( colorWB_shadprep.y, (pShadGn*pShadGlobn/meanShad) ),
+                                     _powf( colorWB_shadprep.z, (pShadBn*pShadGlobn/meanShad) ));
+
+if (pShadClamp_check > 0)
+{
+    if (colorWB_shadout.x > pShadThreshn){colorWB_shadout.x = colorWB_flash.x;}
+    if (colorWB_shadout.y > pShadThreshn){colorWB_shadout.y = colorWB_flash.y;}
+    if (colorWB_shadout.z > pShadThreshn){colorWB_shadout.z = colorWB_flash.z;}
+}//clamp lift
+
+float3 colorWB_out = colorWB_shadout;
+
+if (pShad_checkbox < 1 || pShadR == 0.0 && pShadG == 0.0 && pShadB == 0.0 && pShadGlob == 0.0)//if lift disabled or no lift detected, make colorWB flash stage.  Else, use shadout as normal.
+{colorWB_out = colorWB_flash;}
+else{colorWB_out = colorWB_shadout;}
+
+float bl_ease_post = 1.4142;
+//make stop to gain conversion symmetrical across 0 so can work 0 to -1:
+if(pRO_post >= 0.00)
+{pRO_post = (_powf(bl_ease_post, pRO_post)-1)/(bl_ease_post-1);}
+else {pRO_post = -(_powf(bl_ease_post, -pRO_post)-1)/(bl_ease_post-1);}
+
+if(pGO_post >= 0.00)
+{pGO_post = (_powf(bl_ease_post, pGO_post)-1)/(bl_ease_post-1);}
+else {pGO_post = -(_powf(bl_ease_post, -pGO_post)-1)/(bl_ease_post-1);}
+
+if(pBO_post >= 0.00)
+{pBO_post = (_powf(bl_ease_post, pBO_post)-1)/(bl_ease_post-1);}
+else {pBO_post = -(_powf(bl_ease_post, -pBO_post)-1)/(bl_ease_post-1);}
+
+//post blending:
+float3 colorblend = make_float3(colorWB_out.x, colorWB_out.y, colorWB_out.z); 
+if (pRO_post >= 0) 
+    {colorblend.x = colorWB_out.x*(1-pRO_post) + colorWB_out.y*pRO_post;}//1- is just to invert mixing of x and y so 0.0 = full x
+    else {colorblend.x = colorWB_out.x*(1+pRO_post) + colorWB_out.z*-pRO_post;}//behavior for 0.0 to -1.0
+
+if (pGO_post >= 0) 
+    {colorblend.y = colorWB_out.y*(1-pGO_post) + colorWB_out.z*pGO_post;}//1- is just to invert mixing of x and y so 0.0 = full x
+    else {colorblend.y = colorWB_out.y*(1+pGO_post) + colorWB_out.x*-pGO_post;}//behavior for 0.0 to -1.0
+
+if (pBO_post >= 0) 
+    {colorblend.z = colorWB_out.z*(1-pBO_post) + colorWB_out.x*pBO_post;}//1- is just to invert mixing of x and y so 0.0 = full x
+    else {colorblend.z = colorWB_out.z*(1+pBO_post) + colorWB_out.y*-pBO_post;}//behavior for 0.0 to -1.0
+
+if (pRO_post != 0 || pGO_post != 0 || pBO_post != 0)
+{colorWB_out = make_float3(colorblend.x, colorblend.y, colorblend.z);}
+else {colorWB_out = colorWB_out;}//redefine colorWB_out with colorblend
+///////////////////////////////////////////////////////////////////
+
+//Unless monochrome output enabled and/or WB checkbox unchecked, apply WB.
+if (pMono_checkbox < 1 && pWB_checkbox > 0)
+{intm_out = colorWB_out;}
+
+//undo safety offset and don't allow negative numbers:
+intm_out = make_float3(max(0.0, intm_out.x - 0.000001), 
+                       max(0.0, intm_out.y - 0.000001), 
+                       max(0.0, intm_out.z - 0.000001));
+
+if (plogout > 0)
+{
+    final_out = make_float3(
+    (_log2f(intm_out.x)/(17.52-plogcon)+9.72/17.52), 
+    (_log2f(intm_out.y)/(17.52-plogcon)+9.72/17.52), 
+    (_log2f(intm_out.z)/(17.52-plogcon)+9.72/17.52));
+}
+else {final_out = intm_out;}
+return final_out;
+}
